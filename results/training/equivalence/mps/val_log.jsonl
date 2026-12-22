@@ -1,2 +1,0 @@
-{"step": 128, "tokens": 524288, "seconds": 50.4, "sae": "topk_tiny", "fve": 0.5038153964658745, "l0": 16.0, "ce_increase": 1.2751881456750582, "fve_uncentered_all": 0.7307943552732468, "n_dead_val": 224}
-{"step": 128, "tokens": 524288, "seconds": 50.4, "sae": "relu_tiny", "fve": 0.29903967423930977, "l0": 296.9525891262853, "ce_increase": 2.367882045235221, "fve_uncentered_all": 0.6166505441069603, "n_dead_val": 0}

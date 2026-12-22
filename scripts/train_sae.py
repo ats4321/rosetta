@@ -1,10 +1,11 @@
 """Train SAEs on GPT-2 small, layer 8, hook_resid_pre. Protocol: results/training/PROTOCOL.md
 
-  train_sae.py equivalence --concurrent TEXT   tiny run; on CUDA, compare with the MPS reference
-  train_sae.py smoke --concurrent TEXT         256 steps of the sweep, interrupted and resumed;
-                                               measures speed and projects the cost
-  train_sae.py pilot --concurrent TEXT         learning-rate pilot, 10M tokens
-  train_sae.py sweep --lr LR --concurrent TEXT the five configs, 300M tokens; rerun to resume
+  train_sae.py pilot --concurrent TEXT                 learning-rate pilot, 10M tokens per rate,
+                                                       plus one extra rate if the best is at an edge
+  train_sae.py sweep --lr-from-pilot --concurrent TEXT topk_k64 and the ReLU replica, 300M tokens
+  train_sae.py short --lr-from-pilot --concurrent TEXT k=32, k=128 and 12,288 features, 50M tokens
+
+Every mode resumes from its last checkpoint when rerun.
 
 Results go to results/training/<run>/; checkpoints and SAE weights to
 $ROSETTA_CACHE/training/<run>/ (not committed).
@@ -16,7 +17,6 @@ import json
 import math
 import os
 import shutil
-import sys
 from dataclasses import asdict
 from itertools import islice
 from pathlib import Path
@@ -49,16 +49,18 @@ LAYER, HOOK, CONTEXT, SEED = 8, "hook_resid_pre", 128, 0
 SHARDS = [0, 1, 2, 3]  # 458,333,440 tokens: results/training/token_counts.json
 BATCH_TOKENS = 4096
 SWEEP_STEPS = 73_243  # 300,003,328 tokens
+SHORT_STEPS = 12_208  # 50,003,968 tokens
 PILOT_STEPS = 2_442  # 10,002,432 tokens
 PILOT_LRS = (5.4e-5, 1.63e-4, 4.9e-4)  # centred on 2e-4 / sqrt(24576 / 2**14)
-MAC_RATE_5_CONFIGS = 3_014  # tokens/s, the five-config estimate in PROTOCOL.md
-USD_PER_HOUR = 0.89  # RunPod RTX 4090, Secure Cloud
 VAL_TOKENS = 131_072
-EVAL_MARKS = sorted({*range(25_000_000, 300_000_001, 25_000_000), 215_000_000, 240_000_000})
+CHECKPOINT_STEPS = 2_560  # 10,485,760 tokens
+SWEEP_MARKS = sorted({*range(25_000_000, 300_000_001, 25_000_000), 215_000_000, 240_000_000})
+SHORT_MARKS = [15_000_000, 25_000_000, 40_000_000, 50_000_000]
+# Convergence window (millions of tokens): the last 25M before the decay, and the end.
+WINDOWS = {"sweep": (215, 240, 300), "short": (15, 40, 50)}
 ROOT = Path(__file__).parents[1]
 RESULTS = ROOT / "results" / "training"
 CACHE = Path(os.environ.get("ROSETTA_CACHE", Path.home() / ".cache" / "rosetta")) / "training"
-EQUIVALENCE_TOLERANCE = {"loss_rel": 0.02, "fve_abs": 0.005, "l0_rel": 0.05, "ce_abs": 0.01}
 
 
 def topk(name: str, n: int, k: int, lr_24k: float, warmup: int = 1000) -> SAEConfig:
@@ -77,34 +79,30 @@ def relu_replica(name: str = "relu_l1_replica", n: int = 24_576) -> SAEConfig:
     )  # fmt: skip
 
 
-def sweep_configs(lr: float) -> list[SAEConfig]:
-    return [
-        topk("topk_k32", 24_576, 32, lr),
-        topk("topk_k64", 24_576, 64, lr),
-        topk("topk_k128", 24_576, 128, lr),
-        topk("topk_k64_n12288", 12_288, 64, lr),
-        relu_replica(),
-    ]
+def pilot_settings(lrs) -> dict:
+    configs = [topk(f"topk_k64_lr{lr:.2e}", 24_576, 64, lr) for lr in lrs]
+    return dict(configs=configs, steps=PILOT_STEPS, buffer=524_288, forward=128,
+                ckpt=1280, log_every=100, val_tokens=VAL_TOKENS,
+                marks=[PILOT_STEPS * BATCH_TOKENS])  # fmt: skip
 
 
-def run_settings(mode: str, args) -> dict:
-    if mode == "equivalence":
-        configs = [topk("topk_tiny", 1024, 16, 1e-3, warmup=10), relu_replica("relu_tiny", 1024)]
-        return dict(configs=configs, steps=128, buffer=131_072, forward=32, ckpt=128,
-                    log_every=1, val_tokens=32_768, marks=[128 * BATCH_TOKENS])  # fmt: skip
-    if mode == "smoke":
-        return dict(configs=sweep_configs(args.lr), steps=256, buffer=524_288, forward=128,
-                    ckpt=128, log_every=64, val_tokens=0, marks=[])  # fmt: skip
-    if mode == "pilot":
-        configs = [topk(f"topk_k64_lr{lr:.2e}", 24_576, 64, lr) for lr in args.lrs]
-        return dict(configs=configs, steps=PILOT_STEPS, buffer=524_288, forward=128,
-                    ckpt=1280, log_every=100, val_tokens=VAL_TOKENS,
-                    marks=[PILOT_STEPS * BATCH_TOKENS])  # fmt: skip
-    return dict(configs=sweep_configs(args.lr), steps=SWEEP_STEPS, buffer=524_288, forward=128,
-                ckpt=2560, log_every=100, val_tokens=VAL_TOKENS, marks=EVAL_MARKS)  # fmt: skip
+def run_settings(mode: str, lr: float) -> dict:
+    if mode == "sweep":
+        configs = [topk("topk_k64", 24_576, 64, lr), relu_replica()]
+        steps, marks = SWEEP_STEPS, SWEEP_MARKS
+    else:  # short: reported as shorter-budget runs
+        configs = [
+            topk("topk_k32", 24_576, 32, lr),
+            topk("topk_k128", 24_576, 128, lr),
+            topk("topk_k64_n12288", 12_288, 64, lr),
+        ]
+        steps, marks = SHORT_STEPS, SHORT_MARKS
+    return dict(configs=configs, steps=steps, buffer=524_288, forward=128,
+                ckpt=CHECKPOINT_STEPS, log_every=100, val_tokens=VAL_TOKENS,
+                marks=marks)  # fmt: skip
 
 
-def train(mode: str, run: str, settings: dict, device: str, model, stop_after=None) -> Trainer:
+def train(run: str, settings: dict, device: str, model) -> Trainer:
     tokenize = data.gpt2_tokenize(model.bridge.tokenizer)
     metadata = SAEMetadata(
         name=f"rosetta/{run}", model=GPT2_SMALL, layer=LAYER, hook=HOOK, d_in=768,
@@ -146,7 +144,7 @@ def train(mode: str, run: str, settings: dict, device: str, model, stop_after=No
     trainer.train(
         make_source, CACHE / run, checkpoint_every=settings["ckpt"],
         log_every=settings["log_every"], eval_at_tokens=settings["marks"],
-        evaluate=validate if val else None, stop_after=stop_after,
+        evaluate=validate if val else None,
     )  # fmt: skip
     return trainer
 
@@ -185,116 +183,78 @@ def finish(run: str, trainer: Trainer, manifest: dict, extra: dict) -> dict:
     return result
 
 
-def compare_equivalence(result: dict) -> dict:
-    ref = json.loads((RESULTS / "equivalence" / "mps" / "results.json").read_text())
-    ours, theirs = result["train_losses"], ref["train_losses"]
-    report, tol = {}, EQUIVALENCE_TOLERANCE
-    for name in theirs:
-        a, b = torch.tensor(ours[name]), torch.tensor(theirs[name])
-        va, vb = result["validation"][name], ref["validation"][name]
-        report[name] = {
-            "max_loss_rel_diff": ((a - b).abs() / b.abs()).max().item(),
-            "fve_diff": va["fve"] - vb["fve"],
-            "l0_rel_diff": (va["l0"] - vb["l0"]) / vb["l0"],
-            "ce_increase_diff": va["ce_increase"] - vb["ce_increase"],
-        }
-        r = report[name]
-        r["agrees"] = (
-            r["max_loss_rel_diff"] <= tol["loss_rel"] and abs(r["fve_diff"]) <= tol["fve_abs"]
-            and abs(r["l0_rel_diff"]) <= tol["l0_rel"]
-            and abs(r["ce_increase_diff"]) <= tol["ce_abs"]
-        )  # fmt: skip
-    return report
-
-
-def convergence(val_log: list[dict]) -> dict:
-    """PROTOCOL.md criteria over the last 25M tokens at constant LR (215M to 240M), plus the
-    change over the decay phase for information."""
+def convergence(val_log: list[dict], window: tuple[int, int, int]) -> dict:
+    """PROTOCOL.md criteria over the last 25M tokens at constant LR (window[0] to window[1]
+    million tokens), plus the change over the decay phase for information."""
+    m0, m1, m2 = window
     by = {}
     for r in val_log:
         by.setdefault(r["sae"], {})[r["tokens"] // 1_000_000] = r
     out = {}
     for name, rows in by.items():
-        if not {215, 240, 300} <= rows.keys():
+        if not {m0, m1, m2} <= rows.keys():
             out[name] = {"complete": False}
             continue
-        a, b, end = rows[215], rows[240], rows[300]
+        a, b, end = rows[m0], rows[m1], rows[m2]
         d_fve, d_ce = b["fve"] - a["fve"], b["ce_increase"] - a["ce_increase"]
         d_l0 = (b["l0"] - a["l0"]) / a["l0"]
         out[name] = {
-            "fve_gain_215_240M": d_fve, "ce_increase_change_215_240M": d_ce,
-            "l0_rel_change_215_240M": d_l0,
+            "window_million_tokens": [m0, m1], "fve_gain": d_fve, "ce_increase_change": d_ce,
+            "l0_rel_change": d_l0,
             "converged": d_fve < 0.005 and abs(d_ce) < 0.005 and abs(d_l0) < 0.05,
-            "fve_gain_decay_phase_240_300M": end["fve"] - b["fve"],
+            "fve_gain_decay_phase": end["fve"] - b["fve"],
         }  # fmt: skip
     return out
 
 
+def run_pilot(device: str, model, manifest: dict) -> float:
+    """The grid, plus one rate a factor of 3 beyond the edge if the best is at an edge."""
+    lrs = list(PILOT_LRS)
+    trainer = train("pilot", settings := pilot_settings(lrs), device, model)
+    final = {r["sae"]: r for r in read_jsonl(CACHE / "pilot" / "val_log.jsonl")}
+    names = [c.name for c in settings["configs"]]
+    best = max(names, key=lambda k: final[k]["fve"])
+    extra_lr = {names[0]: lrs[0] / 3, names[-1]: lrs[-1] * 3}.get(best)
+    if extra_lr:
+        extra = train("pilot_extra", pilot_settings([extra_lr]), device, model)
+        final |= {r["sae"]: r for r in read_jsonl(CACHE / "pilot_extra" / "val_log.jsonl")}
+        finish("pilot_extra", extra, manifest, {})
+        lrs.append(extra_lr)
+        names.append(extra.configs[0].name)
+        best = max(names, key=lambda k: final[k]["fve"])
+    chosen = lrs[names.index(best)]
+    finish("pilot", trainer, manifest, {
+        "validation": final, "best": best, "extra_rate_run": extra_lr, "chosen_lr": chosen,
+    })  # fmt: skip
+    return chosen
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("mode", choices=["equivalence", "smoke", "pilot", "sweep"])
+    parser.add_argument("mode", choices=["pilot", "sweep", "short"])
     parser.add_argument("--concurrent", required=True, help="other GPU work during the run")
-    parser.add_argument("--lr", type=float, default=PILOT_LRS[1], help="TopK LR at n=24,576")
-    parser.add_argument("--lrs", type=float, nargs="+", default=list(PILOT_LRS))
-    parser.add_argument("--tag", default="", help="suffix for the run directory")
+    parser.add_argument("--lr", type=float, help="TopK LR at n=24,576")
+    parser.add_argument("--lr-from-pilot", action="store_true", help="use the pilot's choice")
     args = parser.parse_args()
 
     device = pick_device()
     torch.manual_seed(SEED)
     manifest = run_manifest(device) | {"concurrent_gpu_work": args.concurrent}
     model = load_gpt2_small(device)
-    settings = run_settings(args.mode, args)
-    run = args.mode + (f"_{args.tag}" if args.tag else "")
-    if args.mode == "equivalence":
-        run = f"equivalence/{device}"
-    if args.mode in ("equivalence", "smoke"):  # always from scratch; pilot and sweep resume
-        shutil.rmtree(CACHE / run, ignore_errors=True)
-
-    if args.mode == "smoke":
-        whole = train("smoke", "smoke/whole", settings, device, model)
-        train("smoke", "smoke/split", settings, device, model, stop_after=128)
-        resumed = train("smoke", "smoke/split", settings, device, model)
-        identical = all(
-            torch.equal(x, y)
-            for a, b in zip(whole.saes, resumed.saes, strict=True)
-            for x, y in zip(a.state_dict().values(), b.state_dict().values(), strict=True)
-        )
-        log = {r["step"]: r["seconds"] for r in read_jsonl(CACHE / "smoke/whole/train_log.jsonl")}
-        rate = (256 - 64) * BATCH_TOKENS / (log[256] - log[64])
-        hours = (SWEEP_STEPS * BATCH_TOKENS + PILOT_STEPS * BATCH_TOKENS) / rate / 3600
-        extra = {
-            "resume_identical": identical,
-            "tokens_per_second_5_configs": round(rate),
-            "speedup_vs_mac_estimate": round(rate / MAC_RATE_5_CONFIGS, 2),
-            "projected_pilot_plus_sweep_hours": round(hours, 2),
-            "projected_pilot_plus_sweep_usd": round(hours * USD_PER_HOUR, 2),
-            "stop_rule": "stop and ask if speedup < 5 or projected total cost > $8",
-        }
-        print(json.dumps(finish("smoke", whole, manifest, extra), indent=2))
-        sys.exit(0 if identical else 1)
-
-    trainer = train(args.mode, run, settings, device, model)
-    extra = {}
-    val_log = read_jsonl(CACHE / run / "val_log.jsonl")
-    if args.mode == "equivalence":
-        rows = read_jsonl(CACHE / run / "train_log.jsonl")
-        extra["train_losses"] = {
-            c.name: [r["loss"] for r in rows if r["sae"] == c.name] for c in trainer.configs
-        }
-        extra["validation"] = {r["sae"]: r for r in val_log}
     if args.mode == "pilot":
-        final = {r["sae"]: r for r in val_log}
-        best = max(final, key=lambda k: final[k]["fve"])
-        edges = (trainer.configs[0].name, trainer.configs[-1].name)
-        extra |= {"validation": final, "best": best, "best_at_grid_edge": best in edges}
-    if args.mode == "sweep":
-        extra["convergence"] = convergence(val_log)
-    result = finish(run, trainer, manifest, extra)
-    if args.mode == "equivalence" and device != "mps":
-        report = compare_equivalence(result)
-        (RESULTS / run / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
-        print(json.dumps(report, indent=2))
-        sys.exit(0 if all(r["agrees"] for r in report.values()) else 1)
+        print(json.dumps({"chosen_lr": run_pilot(device, model, manifest)}))
+        return
+    lr = args.lr
+    if args.lr_from_pilot:
+        lr = json.loads((RESULTS / "pilot" / "results.json").read_text())["chosen_lr"]
+    if lr is None:
+        parser.error("give --lr or --lr-from-pilot")
+    trainer = train(args.mode, run_settings(args.mode, lr), device, model)
+    val_log = read_jsonl(CACHE / args.mode / "val_log.jsonl")
+    extra = {"convergence": convergence(val_log, WINDOWS[args.mode])}
+    if args.mode == "short":
+        extra["note"] = "shorter-budget runs: 50M tokens, not the pretrained SAE's 300M"
+    result = finish(args.mode, trainer, manifest, extra)
     print(json.dumps({k: v for k, v in result.items() if k != "configs"}, indent=2))
 
 

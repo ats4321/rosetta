@@ -172,3 +172,29 @@ whether another workspace was using the GPU.
 - The bootstrap intervals cover evaluation text, not training variation.
 - The held-out shard may overlap the pretrained SAE's training data; it does not overlap ours.
 - The learning-rate pilot is tuned only for `topk_k64`; the other TopK configs reuse its rate.
+
+## Changes after the first commit
+
+**2026-12-22: no GPU budget, so training moves to the Mac (option (b) of the compute plan).**
+Committed before any training run. Nothing in the definitions, metrics, criteria or the meaning of
+"better" changed.
+
+- **Tonight, at 300,003,328 tokens on one shared stream:** `topk_k64` and `relu_l1_replica`.
+  These two match the pretrained SAE's token budget.
+- **Learning-rate pilot first, on the Mac,** exactly as designed above (three rates at 10,002,432
+  tokens each, one extra rate if the best is at an edge). `scripts/overnight.sh` runs the pilot and
+  then the sweep with the chosen rate.
+- **Later, optional, at 50,003,968 tokens:** `topk_k32`, `topk_k128` and `topk_k64_n12288`, on the
+  same stream start, with the same schedule shape scaled to 12,208 steps. **These are
+  shorter-budget runs, one sixth of the pretrained SAE's 300M tokens, and every table and plot
+  labels them so.** Their convergence window is 15M to 40M tokens (the last 25M before their
+  decay), with validation at 15M, 25M, 40M and 50M.
+- Checkpoints every 2,560 steps (10,485,760 tokens), so an interruption loses at most that much.
+- The CUDA equivalence check and the pod smoke test are dropped because no CUDA run happens; their
+  code and the MPS reference are removed (still in the git history). The $8 stop rule no longer
+  applies.
+- Estimated time on the Mac, from the measured rates above (35.9 µs per token for the forward pass,
+  71.2 for a 24,576-feature TopK step, 47.1 for a ReLU step): pilot about 42 minutes, sweep about
+  12.9 hours, plus validation passes. Not a measurement; the logs record the real wall-clock time.
+- **Concurrency:** Workspace 3 may use the GPU during the run. The driver records every other Python
+  process every 5 minutes in `other_gpu_jobs.log`, saved with the results.
