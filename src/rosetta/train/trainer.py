@@ -76,7 +76,7 @@ class ShuffleBuffer:
 
     def load_state(self, state: dict, device: torch.device) -> None:
         self.kept = tuple(t.to(device) for t in state["kept"]) if state["kept"] else None
-        self.generator.set_state(state["generator"])
+        self.generator.set_state(state["generator"].cpu())  # map_location moves it
         self.source_batches = state["source_batches"]
 
     def batches(
