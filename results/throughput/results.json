@@ -1,0 +1,72 @@
+{
+  "settings": {
+    "layer": 8,
+    "hook": "hook_resid_pre",
+    "context_size": 128,
+    "batch_contexts": 32,
+    "d_sae": 24576,
+    "train_batch_tokens": 4096,
+    "repeats": 3
+  },
+  "measured": {
+    "tokenization": {
+      "tokens_per_run": 262144,
+      "tokens_per_second": 4393493,
+      "runs": [
+        4330635,
+        4393493,
+        4530517
+      ]
+    },
+    "activations_only": {
+      "tokens_per_run": 262144,
+      "tokens_per_second": 28024,
+      "runs": [
+        27866,
+        28024,
+        28905
+      ]
+    },
+    "activation_caching_float16": {
+      "tokens_per_run": 262144,
+      "tokens_per_second": 28015,
+      "runs": [
+        28013,
+        28015,
+        28333
+      ]
+    },
+    "sae_evaluation": {
+      "tokens_per_run": 65536,
+      "tokens_per_second": 2330,
+      "runs": [
+        2326,
+        2330,
+        2333
+      ]
+    },
+    "sae_training_step_random_data": {
+      "tokens_per_run": 163840,
+      "tokens_per_second": 21218,
+      "runs": [
+        21228,
+        21218,
+        21087
+      ]
+    }
+  },
+  "estimate_300M_tokens": {
+    "this_machine_hours": 6.9,
+    "this_machine_basis": "tokenization, activations and training steps run one after another; excludes shuffling, logging and evaluation",
+    "rented_gpu_hours": 3.0,
+    "rented_gpu_usd": 2.67,
+    "rented_gpu_basis": {
+      "published_hours": 3.0,
+      "published_tokens": 300000000,
+      "published_note": "Bloom (2024): ~3 hours for a 25k-feature SAE on 300M tokens. The GPU for that run is not stated; an A6000 is named for an earlier 20-hour, 1B-token run.",
+      "price_usd_per_hour": 0.89,
+      "price_note": "RunPod on-demand RTX 4090, https://www.runpod.io/pricing, read 2026-12-21"
+    },
+    "float16_cache_gigabytes": 461
+  }
+}
