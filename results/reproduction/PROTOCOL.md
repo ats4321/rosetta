@@ -23,8 +23,8 @@ each start with BOS, seed 0.
 
 ### Reasoning
 
-- The post does not define variance explained. The training code in the author's repository the day
-  before publication (SAELens commit
+- The post does not define variance explained. The training code in the author's repository two
+  days before publication (SAELens commit
   [`b4546db`](https://github.com/decoderesearch/SAELens/blob/b4546dbdcea26d8812131572aa2c15fdfe4b4d28/sae_training/train_sae_on_language_model.py),
   lines 167-172) uses the uncentered formula. A commit by 2024-02-10 centers it. We infer that
   the table used the formula from the first; the post does not confirm it.
@@ -62,3 +62,8 @@ file was written. The L0 and CE tolerances were therefore set with knowledge of 
 The SAE was trained on 300M OpenWebText tokens, and the release does not say which documents.
 Our held-out shard is from the same dataset, so some of it may have been in the SAE's training
 data. "Held-out" is guaranteed for this project's own training, not for this SAE.
+
+## Changes after the first commit
+
+- The source commit is dated 2024-01-31 and the post 2024-02-02, so "the day before publication"
+  was corrected to "two days before publication". No definition or tolerance changed.
