@@ -1,0 +1,51 @@
+{
+  "context_size": 128,
+  "note": "contexts as packed per shard with seed 0; a multi-shard stream differs by at most one context per shard boundary",
+  "shards": [
+    {
+      "shard": 0,
+      "documents": 100173,
+      "contexts": 890999,
+      "tokens": 114047872
+    },
+    {
+      "shard": 1,
+      "documents": 100173,
+      "contexts": 898439,
+      "tokens": 115000192
+    },
+    {
+      "shard": 2,
+      "documents": 100173,
+      "contexts": 895927,
+      "tokens": 114678656
+    },
+    {
+      "shard": 3,
+      "documents": 100173,
+      "contexts": 895365,
+      "tokens": 114606720
+    }
+  ],
+  "total_tokens": 458333440,
+  "manifest": {
+    "git_sha": "86a6e2d1faf8002ac0ea2e5b3f935edf09a19ce1",
+    "created_utc": "2026-12-22T02:36:05+00:00",
+    "python": "3.12.16",
+    "libraries": {
+      "torch": "2.16.0",
+      "transformer-lens": "4.5.0",
+      "sae-lens": "6.57.2",
+      "transformers": "5.23.0",
+      "numpy": "2.5.5",
+      "safetensors": "0.8.0"
+    },
+    "hardware": {
+      "machine": "arm64",
+      "os": "macOS-27.0.1-arm64-arm-64bit",
+      "device": "cpu",
+      "chip": "Apple M5 Pro",
+      "memory_bytes": 25769803776
+    }
+  }
+}
