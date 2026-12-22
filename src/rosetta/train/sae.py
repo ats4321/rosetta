@@ -125,8 +125,13 @@ class TrainableSAE(nn.Module):
         self.loss_norm.fill_((xs - xs.mean(0)).pow(2).sum(-1).mean())
         if self.config.kind == "topk":
             centered = xs - self.b_pre
-            recon = self._features(centered @ self.W_enc + self.b_enc) @ self.W_dec
-            self.W_enc.mul_(centered.norm(dim=-1).mean() / recon.norm(dim=-1).mean())
+            recon_norm = torch.cat(
+                [  # chunks: [tokens, n_features] at once can exhaust memory
+                    (self._features(c @ self.W_enc + self.b_enc) @ self.W_dec).norm(dim=-1)
+                    for c in centered.split(4096)
+                ]
+            )
+            self.W_enc.mul_(centered.norm(dim=-1).mean() / recon_norm.mean())
 
     def loss(self, x: torch.Tensor, dead: torch.Tensor) -> tuple[torch.Tensor, dict]:
         """Training loss on x [tokens, d_in]. `dead` [n_features] marks dead latents."""
