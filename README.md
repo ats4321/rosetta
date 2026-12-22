@@ -36,13 +36,13 @@ Full tables, the control and the other limitations are in
 
 ## Run it
 
-You need [uv](https://docs.astral.sh/uv/) and about 1.2 GB of downloads.
+You need [uv](https://docs.astral.sh/uv/) and about 1 GB for the model, SAE and text, plus the Python packages.
 
 ```bash
 git clone https://github.com/ats4321/rosetta && cd rosetta
 scripts/setup.sh
 uv run --no-sync pytest
-uv run --no-sync python scripts/reproduce.py    # about 8 minutes on an M5 Pro
+uv run --no-sync python scripts/reproduce.py    # about 9 minutes on an M5 Pro
 ```
 
 It uses CUDA if available, then Apple's MPS, then the CPU. The CUDA path has not been tested yet.
